@@ -1,12 +1,14 @@
 /**
- * Riggo & Ivy — Save Our Date Interactive Controller
- * 1. Gentle low-to-mid background music fade-in (0.00 -> 0.32 over 4.2s) with cubic ease-in.
- * 2. Full user audio control: Play/Pause toggle, Mute button, and smooth Volume Slider.
- * 3. 3D wax-sealed linen envelope opening -> Save Our Date card -> Kind Note warning modal.
+ * Riggo & Ivy — Save the Date Editorial Controller
+ * 1. Genuine user-initiated Seal Gate (tap/click/Enter/Space or Skip) -> 1.55s GPU reveal -> natural document flow.
+ * 2. Synchronous Music Dock UI (<16ms) with smooth background fade, mute/unmute sync, and zero slider hijacking.
+ * 3. IntersectionObserver [data-appear] reveals (matching /) + interactive dress-code swatches.
+ * 4. Accessible Botanical Keepsake Note Modal (focus trap, inert background, Escape/backdrop close, focus restoration).
  */
 
 document.addEventListener('DOMContentLoaded', () => {
   const bgMusic = document.getElementById('bgMusic');
+  const musicDock = document.getElementById('musicDock');
   const musicToggle = document.getElementById('musicToggle');
   const musicLabel = document.getElementById('musicLabel');
   const musicMuteBtn = document.getElementById('musicMuteBtn');
@@ -14,35 +16,42 @@ document.addEventListener('DOMContentLoaded', () => {
   const volumePct = document.getElementById('volumePct');
 
   const unifiedStage = document.getElementById('unifiedStage');
+  const envelopeLayer = document.getElementById('envelopeLayer');
   const luxuryEnvelope = document.getElementById('luxuryEnvelope');
-  const letterPocketClip = document.getElementById('letterPocketClip');
   const openCardBtn = document.getElementById('openCardBtn');
+  const skipToDetailsBtn = document.getElementById('skipToDetailsBtn');
+  const replayEnvelopeBtn = document.getElementById('replayEnvelopeBtn');
   const stdCardFrame = document.getElementById('stdCardFrame');
-  const panelTop = stdCardFrame ? stdCardFrame.querySelector('.trifold-panel--top') : null;
-  const panelMiddle = stdCardFrame ? stdCardFrame.querySelector('.trifold-panel--middle') : null;
-  const closeCardBtn = document.getElementById('closeCardBtn');
   const doneViewingBtn = document.getElementById('doneViewingBtn');
 
+  const swatchButtons = Array.from(document.querySelectorAll('.swatch-chip'));
+  const swatchCaption = document.getElementById('swatchCaption');
+  const appearElements = Array.from(document.querySelectorAll('[data-appear]'));
+
   const warningModal = document.getElementById('warningModal');
+  const closeModalBtn = document.getElementById('closeModalBtn');
+  const closeModalSecondaryBtn = document.getElementById('closeModalSecondaryBtn');
   const acknowledgeBtn = document.getElementById('acknowledgeBtn');
   const acknowledgedNote = document.getElementById('acknowledgedNote');
-  const backToCardBtn = document.getElementById('backToCardBtn');
 
+  const reducedMotionQuery = window.matchMedia
+    ? window.matchMedia('(prefers-reduced-motion: reduce)')
+    : null;
+
+  function prefersReducedMotion() {
+    return Boolean(reducedMotionQuery && reducedMotionQuery.matches);
+  }
+
+  /* ========================================================================
+     1. Music Playback & Synchronous Dock State Machine
+     ======================================================================== */
   let fadeRafId = null;
-  let isFadingIn = false;
-  let gestureFallbackArmed = false;
-  let autoOpenTimerId = null;
-
-  // Gentle mid-low target volume (32%) so music is warm and clearly hearable when the letter opens
   let userVolume = 0.32;
   let lastNonZeroVolume = 0.32;
-  const AUTO_OPEN_DELAY_MS = 1000;
-  const UNFOLD_SETTLE_MS = 6400;
-  // Total fade-in from start (0ms) to letter completely opened (1000ms delay + 6400ms open & 2-stage unfold = 7400ms)
-  const FADE_IN_DURATION_MS = AUTO_OPEN_DELAY_MS + UNFOLD_SETTLE_MS;
-  const FADE_OUT_DURATION_MS = 800;
+  let isMuted = false;
+  let isMusicPlaying = false;
+  let playbackAttemptId = 0;
 
-  // Ensure initial audio element volume is strictly 0 before playback starts
   if (bgMusic) {
     bgMusic.volume = 0;
   }
@@ -57,46 +66,60 @@ document.addEventListener('DOMContentLoaded', () => {
       volumePct.textContent = `${pct}%`;
     }
     if (musicMuteBtn) {
-      musicMuteBtn.classList.toggle('is-muted', pct === 0);
+      const muted = isMuted || pct === 0;
+      musicMuteBtn.classList.toggle('is-muted', muted);
+      musicMuteBtn.setAttribute('aria-pressed', String(muted));
     }
   }
 
-  syncSliderUI(userVolume);
+  function updateMusicUI(playing) {
+    isMusicPlaying = Boolean(playing);
+    if (!musicToggle || !musicLabel) return;
+    musicToggle.classList.toggle('is-playing', isMusicPlaying);
+    musicToggle.setAttribute('aria-pressed', String(isMusicPlaying));
+    musicLabel.textContent = isMusicPlaying ? 'Music On' : 'Music Off';
+  }
 
   function cancelFade() {
     if (fadeRafId !== null) {
       cancelAnimationFrame(fadeRafId);
       fadeRafId = null;
     }
-    isFadingIn = false;
   }
 
-  function fadeVolume(fromVol, toVol, durationMs, onComplete) {
+  function fadeAudioVolume(fromVol, toVol, durationMs, onComplete) {
     if (!bgMusic) return;
     cancelFade();
+
+    const startVol = Math.max(0, Math.min(1, fromVol));
+    const endVol = Math.max(0, Math.min(1, toVol));
+    bgMusic.volume = startVol;
+
+    if (durationMs <= 0 || prefersReducedMotion()) {
+      bgMusic.volume = endVol;
+      if (typeof onComplete === 'function') onComplete();
+      return;
+    }
+
     const startTime = performance.now();
-    const rising = toVol > fromVol;
-    isFadingIn = rising;
-    bgMusic.volume = Math.max(0, Math.min(1, fromVol));
+    const rising = endVol > startVol;
 
     function step(now) {
       const elapsed = Math.max(0, now - startTime);
       const progress = Math.max(0, Math.min(1, elapsed / durationMs));
-      // Smooth perceptual curve: starts soft on load, swells through the 4.5s seal delay, and reaches full hearable volume as the letter finishes unfolding
       const eased = rising
-        ? Math.pow(progress, 1.8)
+        ? Math.pow(progress, 1.6)
         : 1 - Math.pow(1 - progress, 2);
 
-      const rawVol = fromVol + (toVol - fromVol) * eased;
-      const currentVol = Number.isFinite(rawVol) ? Math.max(0, Math.min(1, rawVol)) : toVol;
-      bgMusic.volume = currentVol;
-      syncSliderUI(currentVol);
+      const currentVol = startVol + (endVol - startVol) * eased;
+      bgMusic.volume = Number.isFinite(currentVol)
+        ? Math.max(0, Math.min(1, currentVol))
+        : endVol;
 
       if (progress < 1) {
         fadeRafId = requestAnimationFrame(step);
       } else {
         fadeRafId = null;
-        isFadingIn = false;
         if (typeof onComplete === 'function') onComplete();
       }
     }
@@ -104,311 +127,558 @@ document.addEventListener('DOMContentLoaded', () => {
     fadeRafId = requestAnimationFrame(step);
   }
 
-  function updateMusicUI(playing) {
-    if (!musicToggle || !musicLabel) return;
-    musicToggle.classList.toggle('is-playing', playing);
-    musicToggle.setAttribute('aria-pressed', String(playing));
-    musicLabel.textContent = playing ? 'Music On' : 'Music Off';
-  }
-
-  function armAutoplayGestureFallback() {
-    if (gestureFallbackArmed) return;
-    gestureFallbackArmed = true;
-
-    const events = ['pointerdown', 'touchstart', 'click', 'keydown', 'wheel'];
-    function onFirstGesture(e) {
-      // Ignore clicks on the music toggle/mute/slider itself so we don't conflict with direct controls
-      if (e && e.target && e.target.closest && e.target.closest('#musicDock')) {
-        cleanup();
-        return;
-      }
-      cleanup();
-      if (bgMusic && bgMusic.paused) {
-        startMusicWithGentleFadeIn(UNFOLD_SETTLE_MS);
-      }
-    }
-    function cleanup() {
-      gestureFallbackArmed = false;
-      events.forEach((evt) => window.removeEventListener(evt, onFirstGesture, true));
-    }
-    events.forEach((evt) => window.addEventListener(evt, onFirstGesture, { capture: true, passive: true }));
-  }
-
-  function startMusicWithGentleFadeIn(customDurationMs) {
+  function startMusicWithFade(durationMs = 600) {
     if (!bgMusic) return;
-    // If already playing and fading in from page load, let the continuous fade-in finish uninterrupted
-    if (!bgMusic.paused && (isFadingIn || bgMusic.volume > 0.01)) {
-      updateMusicUI(true);
+
+    const target = userVolume > 0.01 ? userVolume : (lastNonZeroVolume > 0.02 ? lastNonZeroVolume : 0.32);
+    if (!isMuted) {
+      userVolume = target;
+      bgMusic.muted = false;
+      syncSliderUI(userVolume);
+    } else {
+      bgMusic.muted = true;
+      bgMusic.volume = 0;
+      syncSliderUI(0);
+    }
+
+    updateMusicUI(true);
+
+    const attempt = ++playbackAttemptId;
+    if (!bgMusic.paused) {
+      if (!isMuted) {
+        fadeAudioVolume(bgMusic.volume, target, durationMs);
+      }
       return;
     }
 
-    cancelFade();
-    const duration = typeof customDurationMs === 'number' ? customDurationMs : FADE_IN_DURATION_MS;
     bgMusic.volume = 0;
-    syncSliderUI(0);
-
-    const target = userVolume > 0 ? userVolume : lastNonZeroVolume;
     const playPromise = bgMusic.play();
     if (playPromise && typeof playPromise.then === 'function') {
       playPromise
         .then(() => {
-          updateMusicUI(true);
-          fadeVolume(0, target, duration);
+          if (attempt !== playbackAttemptId || !isMusicPlaying) {
+            bgMusic.pause();
+            return;
+          }
+          if (isMuted) {
+            bgMusic.muted = true;
+            bgMusic.volume = 0;
+            return;
+          }
+          const activeTarget = userVolume > 0.01 ? userVolume : target;
+          fadeAudioVolume(0, activeTarget, durationMs);
         })
         .catch(() => {
-          updateMusicUI(false);
-          syncSliderUI(userVolume);
-          armAutoplayGestureFallback();
+          if (attempt === playbackAttemptId) {
+            updateMusicUI(false);
+          }
         });
+    } else if (!isMuted) {
+      fadeAudioVolume(0, target, durationMs);
     }
+  }
+
+  function stopMusicWithFade(durationMs = 450) {
+    if (!bgMusic) return;
+    playbackAttemptId += 1;
+    updateMusicUI(false);
+
+    if (bgMusic.paused) {
+      cancelFade();
+      bgMusic.volume = 0;
+      return;
+    }
+
+    const expectedAttempt = playbackAttemptId;
+    fadeAudioVolume(bgMusic.volume, 0, durationMs, () => {
+      if (playbackAttemptId === expectedAttempt && !isMusicPlaying) {
+        bgMusic.pause();
+      }
+    });
   }
 
   function toggleMusic() {
     if (!bgMusic) return;
-    if (bgMusic.paused) {
-      startMusicWithGentleFadeIn();
+    if (!isMusicPlaying || bgMusic.paused) {
+      startMusicWithFade(500);
     } else {
-      fadeVolume(bgMusic.volume, 0, FADE_OUT_DURATION_MS, () => {
-        bgMusic.pause();
-        updateMusicUI(false);
-        syncSliderUI(userVolume);
-      });
+      stopMusicWithFade(420);
     }
   }
 
-  // Real-time volume slider control
+  syncSliderUI(userVolume);
+  updateMusicUI(false);
+
+  if (musicToggle) {
+    musicToggle.addEventListener('click', toggleMusic);
+  }
+
   if (volumeSlider) {
     volumeSlider.addEventListener('input', (e) => {
       cancelFade();
       const val = Number(e.target.value) / 100;
       userVolume = Math.max(0, Math.min(1, val));
-      if (userVolume > 0.02) {
-        lastNonZeroVolume = userVolume;
-      }
-      if (bgMusic) {
-        bgMusic.volume = userVolume;
-        if (bgMusic.paused && userVolume > 0) {
-          bgMusic.play().then(() => updateMusicUI(true)).catch(() => {});
+
+      if (userVolume === 0) {
+        isMuted = true;
+        syncSliderUI(0);
+        if (!bgMusic) return;
+        bgMusic.volume = 0;
+        bgMusic.muted = true;
+        if (isMusicPlaying || !bgMusic.paused) {
+          playbackAttemptId += 1;
+          bgMusic.pause();
+          updateMusicUI(false);
         }
+      } else {
+        lastNonZeroVolume = userVolume;
+        isMuted = false;
+        syncSliderUI(userVolume);
+        if (!bgMusic) return;
+        bgMusic.muted = false;
+        bgMusic.volume = userVolume;
       }
-      syncSliderUI(userVolume);
     });
   }
 
-  // Quick Mute / Unmute toggle
   if (musicMuteBtn) {
     musicMuteBtn.addEventListener('click', () => {
       cancelFade();
       if (!bgMusic) return;
-      if (bgMusic.volume > 0.01 && userVolume > 0.01) {
-        lastNonZeroVolume = userVolume;
-        userVolume = 0;
-        fadeVolume(bgMusic.volume, 0, 280);
-      } else {
-        userVolume = lastNonZeroVolume || 0.32;
-        if (bgMusic.paused) {
-          startMusicWithGentleFadeIn();
+
+      const currentlyMuted = isMuted || userVolume <= 0.01 || bgMusic.muted;
+      if (currentlyMuted) {
+        isMuted = false;
+        userVolume = lastNonZeroVolume > 0.02 ? lastNonZeroVolume : 0.32;
+        bgMusic.muted = false;
+        syncSliderUI(userVolume);
+        if (isMusicPlaying && !bgMusic.paused) {
+          fadeAudioVolume(bgMusic.volume, userVolume, 300);
+        } else if (isMusicPlaying && bgMusic.paused) {
+          startMusicWithFade(400);
         } else {
-          fadeVolume(bgMusic.volume, userVolume, 400);
+          bgMusic.volume = userVolume;
+        }
+      } else {
+        if (userVolume > 0.01) {
+          lastNonZeroVolume = userVolume;
+        }
+        isMuted = true;
+        syncSliderUI(0);
+        if (!bgMusic.paused) {
+          fadeAudioVolume(bgMusic.volume, 0, 240, () => {
+            if (isMuted) {
+              bgMusic.muted = true;
+              bgMusic.volume = 0;
+            }
+          });
+        } else {
+          bgMusic.muted = true;
+          bgMusic.volume = 0;
         }
       }
     });
   }
 
-  let isOpened = false;
+  /* ========================================================================
+     2. Editorial Scroll Reveal System ([data-appear], matching /)
+     ======================================================================== */
+  let appearObserver = null;
+  let isAppearScrollAttached = false;
 
-  /**
-   * Computes exact pixel translateY & scale values so the folded 3-panel letter:
-   * 1. Starts tucked strictly inside the envelope pocket (width = 86% of envelope, top edge inside the pocket).
-   * 2. Rises cleanly out of the V-notch during phase-pull (showing ~46% of envelope height above the top edge).
-   * 3. Glides continuously to translateY(0) scale(1) as it unfolds in phase-unfold with zero layout jump.
-   */
-  function syncLetterGeometry() {
-    if (!stdCardFrame || !luxuryEnvelope || !panelTop || !letterPocketClip) return;
-
-    const vh = window.innerHeight;
-    const envH = luxuryEnvelope.offsetHeight || 295;
-    const envW = luxuryEnvelope.offsetWidth || 440;
-    const cardW = stdCardFrame.offsetWidth || 390;
-    const h1 = panelTop.offsetHeight || 378;
-    const h2 = panelMiddle ? (panelMiddle.offsetHeight || 178) : 178;
-    const clipStyle = window.getComputedStyle(letterPocketClip);
-    const padTop = parseFloat(clipStyle.paddingTop) || 72;
-    const rootStyle = window.getComputedStyle(document.documentElement);
-    const envPullY = parseFloat(rootStyle.getPropertyValue('--env-pull-y')) || 90;
-
-    // Fit folded letter width cleanly inside the envelope with ~7% breathing room on each side
-    const tuckScale = Math.min(0.88, (envW * 0.86) / cardW);
-    const pullScale = Math.min(0.90, (envW * 0.88) / cardW);
-
-    // Envelope top edge is mathematically centered at exact 50vh
-    const envTop = (vh - envH) / 2;
-
-    // 1. Tucked inside envelope: top crease of folded packet sits 18% below envelope top (strictly hidden inside)
-    const desiredTuckTop = envTop + envH * 0.18;
-    const tuckY = desiredTuckTop - padTop - h1 * tuckScale;
-
-    // 2. Pulled out of envelope: top crease rises 46% of envelope height ABOVE the pulled-down envelope top
-    const pulledEnvTop = envTop + envPullY;
-    const desiredPullTop = Math.max(24, pulledEnvTop - envH * 0.46);
-    const pullY = desiredPullTop - padTop - h1 * pullScale;
-
-    stdCardFrame.style.setProperty('--panel-middle-h', `${h2}px`);
-    stdCardFrame.style.setProperty('--letter-tuck-scale', tuckScale.toFixed(4));
-    stdCardFrame.style.setProperty('--letter-pull-scale', pullScale.toFixed(4));
-    stdCardFrame.style.setProperty('--letter-tuck-y', `${tuckY.toFixed(1)}px`);
-    stdCardFrame.style.setProperty('--letter-pull-y', `${pullY.toFixed(1)}px`);
+  function detachAppearScrollListener() {
+    if (isAppearScrollAttached) {
+      window.removeEventListener('scroll', onAppearScroll);
+      isAppearScrollAttached = false;
+    }
   }
 
-  syncLetterGeometry();
-  window.addEventListener('resize', () => {
-    if (!isOpened) syncLetterGeometry();
-  });
+  function revealVisibleAndPassedAppearElements() {
+    if (!isOpened) return;
+    if (stdCardFrame && stdCardFrame.getAttribute('aria-hidden') === 'true') return;
 
-  function openSaveTheDate() {
-    if (isOpened) return;
-    if (autoOpenTimerId !== null) {
-      clearTimeout(autoOpenTimerId);
-      autoOpenTimerId = null;
+    const cutoff = window.innerHeight * 0.96;
+    let hasWaiting = false;
+
+    appearElements.forEach((el) => {
+      if (!el.classList.contains('is-waiting')) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.top < cutoff) {
+        el.classList.remove('is-waiting');
+        el.classList.add('is-visible');
+        if (appearObserver) {
+          appearObserver.unobserve(el);
+        }
+      } else {
+        hasWaiting = true;
+      }
+    });
+
+    if (!hasWaiting) {
+      detachAppearScrollListener();
     }
-    syncLetterGeometry();
+  }
+
+  function onAppearScroll() {
+    revealVisibleAndPassedAppearElements();
+  }
+
+  function attachAppearScrollListener() {
+    detachAppearScrollListener();
+    const hasWaiting = appearElements.some((el) => el.classList.contains('is-waiting'));
+    if (hasWaiting) {
+      window.addEventListener('scroll', onAppearScroll, { passive: true });
+      isAppearScrollAttached = true;
+    }
+  }
+
+  function primeAppearElements() {
+    appearElements.forEach((el) => {
+      const duration = el.getAttribute('data-duration') || '800ms';
+      const delay = el.getAttribute('data-delay') || '0ms';
+      el.style.transitionDuration = prefersReducedMotion() ? '150ms' : duration;
+      el.style.transitionDelay = prefersReducedMotion() ? '0ms' : delay;
+      el.classList.remove('is-visible');
+      el.classList.add('is-waiting');
+    });
+  }
+
+  function revealAllAppearImmediately() {
+    appearElements.forEach((el) => {
+      el.classList.remove('is-waiting');
+      el.classList.add('is-visible');
+      if (appearObserver) appearObserver.unobserve(el);
+    });
+    detachAppearScrollListener();
+  }
+
+  function activateAppearObserver() {
+    if (appearObserver) {
+      appearObserver.disconnect();
+      appearObserver = null;
+    }
+    detachAppearScrollListener();
+
+    if (prefersReducedMotion() || typeof IntersectionObserver !== 'function') {
+      revealAllAppearImmediately();
+      return;
+    }
+
+    appearObserver = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) {
+            entry.target.classList.remove('is-waiting');
+            entry.target.classList.add('is-visible');
+            if (appearObserver) {
+              appearObserver.unobserve(entry.target);
+            }
+          }
+        });
+        if (!appearElements.some((el) => el.classList.contains('is-waiting'))) {
+          detachAppearScrollListener();
+        }
+      },
+      {
+        root: null,
+        rootMargin: '0px 0px -4% 0px',
+        threshold: 0.04,
+      }
+    );
+
+    revealVisibleAndPassedAppearElements();
+
+    appearElements.forEach((el) => {
+      if (el.classList.contains('is-waiting')) {
+        appearObserver.observe(el);
+      }
+    });
+
+    attachAppearScrollListener();
+  }
+
+  primeAppearElements();
+
+  /* ========================================================================
+     3. Stage 1 -> Stage 2 Seal Gate Flow (Zero Auto-Open Hijack)
+     ======================================================================== */
+  let isOpened = false;
+  let revealTimers = [];
+
+  function clearRevealTimers() {
+    revealTimers.forEach((id) => clearTimeout(id));
+    revealTimers = [];
+  }
+
+  function settleEditorialSpread() {
+    if (!unifiedStage) return;
+    unifiedStage.classList.add('phase-flap', 'phase-dismiss', 'is-settled');
+    if (envelopeLayer) {
+      envelopeLayer.setAttribute('aria-hidden', 'true');
+    }
+    if (stdCardFrame) {
+      stdCardFrame.setAttribute('aria-hidden', 'false');
+    }
+    activateAppearObserver();
+    revealVisibleAndPassedAppearElements();
+    if (
+      stdCardFrame &&
+      typeof stdCardFrame.focus === 'function' &&
+      (!musicDock || !musicDock.contains(document.activeElement))
+    ) {
+      stdCardFrame.focus({ preventScroll: true });
+    }
+  }
+
+  function openSaveTheDate({ immediate = false, playMusic = true } = {}) {
+    if (isOpened) return;
     isOpened = true;
+    clearRevealTimers();
 
-    // 1. Ensure background music fade-in is running (if already fading in from page load, continues seamlessly)
-    startMusicWithGentleFadeIn(UNFOLD_SETTLE_MS);
+    if (playMusic && !isMusicPlaying) {
+      startMusicWithFade(immediate || prefersReducedMotion() ? 450 : 1600);
+    }
 
-    // 2. Phase 1 (0ms): Dissolve wax seal & slowly flip 3D envelope flap open
+    if (immediate || prefersReducedMotion()) {
+      settleEditorialSpread();
+      return;
+    }
+
     if (unifiedStage) {
       unifiedStage.classList.add('phase-flap');
     }
 
-    // 3. Phase 2 (900ms): The real folded 3-panel letter rises slowly out of the envelope as the envelope glides down
-    setTimeout(() => {
-      if (unifiedStage) {
-        unifiedStage.classList.add('phase-pull');
-      }
-    }, 900);
+    revealTimers.push(
+      setTimeout(() => {
+        if (unifiedStage) {
+          unifiedStage.classList.add('phase-dismiss');
+        }
+        if (stdCardFrame) {
+          stdCardFrame.setAttribute('aria-hidden', 'false');
+        }
+        activateAppearObserver();
+      }, 520)
+    );
 
-    // 4. Phase 3A — 1st Unfold (2500ms): Top panel unfolds upward (revealing SAVE OUR DATE + Photo) while Panel 3 still covers the middle panel!
-    setTimeout(() => {
-      if (unifiedStage) {
-        unifiedStage.classList.add('phase-unfold');
-      }
-      if (stdCardFrame) {
-        stdCardFrame.setAttribute('aria-hidden', 'false');
-      }
-    }, 2500);
-
-    // 5. Phase 3B — 2nd Unfold (4350ms): Bottom panel unfolds downward, revealing BOTH the middle (Riggo AND Ivy + Date) and bottom (Attire + Monogram) sections!
-    setTimeout(() => {
-      if (unifiedStage) {
-        unifiedStage.classList.add('phase-unfold-2');
-      }
-    }, 4350);
-
-    // 6. Phase 4 (6400ms): Unified flat letter settles with soft paper shadow as music reaches full target volume
-    setTimeout(() => {
-      if (unifiedStage) {
-        unifiedStage.classList.add('phase-settled');
-      }
-    }, UNFOLD_SETTLE_MS);
+    revealTimers.push(
+      setTimeout(() => {
+        settleEditorialSpread();
+      }, 1550)
+    );
   }
 
-  // Start the music fade-in and the exact 1-second (1000ms) auto-open timer immediately once DOM & fonts are ready
-  // (using a 500ms cap on fonts.ready so media buffering never adds extra startup delay!)
-  let autoSequenceStarted = false;
-  function startAutoOpenSequenceOnFullLoad() {
-    if (autoSequenceStarted) return;
-    autoSequenceStarted = true;
+  function replayEnvelope() {
+    clearRevealTimers();
+    isOpened = false;
 
-    const fontsReady = (document.fonts && document.fonts.ready)
-      ? Promise.race([
-          document.fonts.ready.catch(() => {}),
-          new Promise((res) => setTimeout(res, 500))
-        ])
-      : Promise.resolve();
+    if (appearObserver) {
+      appearObserver.disconnect();
+      appearObserver = null;
+    }
+    detachAppearScrollListener();
 
-    fontsReady.then(() => {
-      syncLetterGeometry();
-      startMusicWithGentleFadeIn(FADE_IN_DURATION_MS);
-      autoOpenTimerId = setTimeout(() => {
-        autoOpenTimerId = null;
-        openSaveTheDate();
-      }, AUTO_OPEN_DELAY_MS);
+    window.scrollTo({
+      top: 0,
+      behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+    });
+
+    if (unifiedStage) {
+      unifiedStage.classList.remove('phase-flap', 'phase-dismiss', 'is-settled');
+    }
+    if (envelopeLayer) {
+      envelopeLayer.setAttribute('aria-hidden', 'false');
+    }
+    if (stdCardFrame) {
+      stdCardFrame.setAttribute('aria-hidden', 'true');
+    }
+
+    primeAppearElements();
+
+    requestAnimationFrame(() => {
+      if (openCardBtn) {
+        openCardBtn.focus();
+      }
     });
   }
 
-  startAutoOpenSequenceOnFullLoad();
-
-  function openWarningModal() {
-    if (!warningModal) return;
-    // Reset button & confirmation state cleanly for repeat opens
-    if (acknowledgedNote) {
-      acknowledgedNote.classList.remove('is-visible');
-    }
-    if (acknowledgeBtn) {
-      acknowledgeBtn.textContent = 'I Understand 🤍';
-    }
-    // Force reflow so the warning badge & curtain intro replays from 0% every time
-    warningModal.classList.remove('is-open');
-    void warningModal.offsetWidth;
-    warningModal.classList.add('is-open');
-    warningModal.setAttribute('aria-hidden', 'false');
-    document.body.style.overflow = 'hidden';
-  }
-
-  function closeWarningModal() {
-    if (!warningModal) return;
-    warningModal.classList.remove('is-open');
-    warningModal.setAttribute('aria-hidden', 'true');
-    document.body.style.overflow = '';
-  }
-
-  // Wire up events
-  if (musicToggle) {
-    musicToggle.addEventListener('click', toggleMusic);
+  if (openCardBtn) {
+    openCardBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openSaveTheDate({ immediate: false, playMusic: true });
+    });
   }
 
   if (luxuryEnvelope) {
-    luxuryEnvelope.addEventListener('click', openSaveTheDate);
+    luxuryEnvelope.addEventListener('click', () => {
+      openSaveTheDate({ immediate: false, playMusic: true });
+    });
     luxuryEnvelope.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
-        openSaveTheDate();
+        openSaveTheDate({ immediate: false, playMusic: true });
       }
     });
-  } else if (openCardBtn) {
-    openCardBtn.addEventListener('click', openSaveTheDate);
   }
 
-  if (closeCardBtn) {
-    closeCardBtn.addEventListener('click', openWarningModal);
+  if (skipToDetailsBtn) {
+    skipToDetailsBtn.addEventListener('click', () => {
+      openSaveTheDate({ immediate: true, playMusic: true });
+    });
+  }
+
+  if (replayEnvelopeBtn) {
+    replayEnvelopeBtn.addEventListener('click', replayEnvelope);
+  }
+
+  /* ========================================================================
+     4. Interactive Dress-Code Swatches
+     ======================================================================== */
+  swatchButtons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const wasActive = btn.getAttribute('aria-pressed') === 'true';
+      swatchButtons.forEach((other) => other.setAttribute('aria-pressed', 'false'));
+
+      if (wasActive) {
+        if (swatchCaption) {
+          swatchCaption.textContent = 'Select a shade above to preview our botanical attire palette';
+        }
+      } else {
+        btn.setAttribute('aria-pressed', 'true');
+        const shade = btn.getAttribute('data-shade') || btn.textContent.trim();
+        if (swatchCaption) {
+          swatchCaption.textContent = `Selected attire shade: ${shade}`;
+        }
+      }
+    });
+  });
+
+  /* ========================================================================
+     5. Stage 3: Accessible Botanical Keepsake Note Modal
+     ======================================================================== */
+  let lastFocusedElement = null;
+
+  function getModalFocusableElements() {
+    if (!warningModal) return [];
+    const selector = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+    return Array.from(warningModal.querySelectorAll(selector)).filter(
+      (el) => !el.hasAttribute('hidden') && el.offsetParent !== null
+    );
+  }
+
+  function setBackgroundInert(inertState) {
+    const targets = [unifiedStage, musicDock];
+    targets.forEach((el) => {
+      if (!el) return;
+      if ('inert' in el) {
+        el.inert = inertState;
+      }
+      if (inertState) {
+        el.setAttribute('aria-hidden', 'true');
+      } else {
+        el.removeAttribute('aria-hidden');
+      }
+    });
+  }
+
+  function openWarningModal() {
+    if (!warningModal) return;
+    lastFocusedElement = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+    if (acknowledgedNote) {
+      acknowledgedNote.classList.remove('is-visible');
+      acknowledgedNote.setAttribute('hidden', '');
+    }
+    if (acknowledgeBtn) {
+      acknowledgeBtn.textContent = 'I Understand';
+      acknowledgeBtn.setAttribute('aria-pressed', 'false');
+    }
+
+    setBackgroundInert(true);
+    warningModal.classList.add('is-open');
+    warningModal.setAttribute('aria-hidden', 'false');
+    document.body.style.overflow = 'hidden';
+
+    requestAnimationFrame(() => {
+      if (closeModalBtn) {
+        closeModalBtn.focus();
+      } else if (acknowledgeBtn) {
+        acknowledgeBtn.focus();
+      }
+    });
+  }
+
+  function closeWarningModal() {
+    if (!warningModal || !warningModal.classList.contains('is-open')) return;
+    warningModal.classList.remove('is-open');
+    warningModal.setAttribute('aria-hidden', 'true');
+    setBackgroundInert(false);
+    document.body.style.overflow = '';
+
+    const restoreTarget = lastFocusedElement || doneViewingBtn;
+    if (restoreTarget && typeof restoreTarget.focus === 'function') {
+      requestAnimationFrame(() => restoreTarget.focus());
+    }
+    lastFocusedElement = null;
   }
 
   if (doneViewingBtn) {
     doneViewingBtn.addEventListener('click', openWarningModal);
   }
 
-  if (backToCardBtn) {
-    backToCardBtn.addEventListener('click', closeWarningModal);
+  if (closeModalBtn) {
+    closeModalBtn.addEventListener('click', closeWarningModal);
+  }
+
+  if (closeModalSecondaryBtn) {
+    closeModalSecondaryBtn.addEventListener('click', closeWarningModal);
+  }
+
+  if (warningModal) {
+    warningModal.addEventListener('click', (e) => {
+      if (e.target === warningModal) {
+        closeWarningModal();
+      }
+    });
   }
 
   if (acknowledgeBtn) {
     acknowledgeBtn.addEventListener('click', () => {
+      acknowledgeBtn.textContent = 'Thank You';
+      acknowledgeBtn.setAttribute('aria-pressed', 'true');
       if (acknowledgedNote) {
-        acknowledgedNote.classList.add('is-visible');
+        acknowledgedNote.removeAttribute('hidden');
+        requestAnimationFrame(() => {
+          acknowledgedNote.classList.add('is-visible');
+        });
       }
-      acknowledgeBtn.textContent = 'Thank You 🤍';
-      setTimeout(() => {
-        closeWarningModal();
-      }, 1100);
     });
   }
 
-  // Close warning modal on Escape key
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && warningModal && warningModal.classList.contains('is-open')) {
+    if (!warningModal || !warningModal.classList.contains('is-open')) return;
+
+    if (e.key === 'Escape') {
+      e.preventDefault();
       closeWarningModal();
+      return;
+    }
+
+    if (e.key === 'Tab') {
+      const focusable = getModalFocusableElements();
+      if (focusable.length === 0) return;
+
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+
+      if (e.shiftKey) {
+        if (document.activeElement === first || !warningModal.contains(document.activeElement)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (document.activeElement === last || !warningModal.contains(document.activeElement)) {
+        e.preventDefault();
+        first.focus();
+      }
     }
   });
 });
